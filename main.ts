@@ -342,12 +342,13 @@ function initTables() {
   for (let i = 0; i < 40320; i++) { let b = 255; for (let q = 0; q < 24; q++) b = Math.min(b, PC[i * 24 + q]); PCPM[i] = b; }
   for (let m = 0; m < 18; m++) if (!IN2[m]) NOT_H |= 1 << m;
   buildExact(EXR);
+  buildTails();
 }
 
 // ---- search ----
 const path = new Int8Array(64);
 const rootTmp = ident();
-let nodes = 0, cap = 0, stop = false, limT = 0, lim1 = 0, bestLen = 99, bestMoves = null, rootCube = null;
+let limE = 0, tailK = 0, tailMv = new Int8Array(8), nodes = 0, cap = 0, stop = false, limT = 0, lim1 = 0, bestLen = 99, bestMoves = null, rootCube = null;
 
 let limDepth = 0;
 const J2 = new Int8Array(18).fill(-1);
@@ -377,12 +378,14 @@ function leaf(depth, last) {
   const sp = permRank([c.ep[8] - 8, c.ep[9] - 8, c.ep[10] - 8, c.ep[11] - 8], 4);
   const h = Math.max(PC[cp * 24 + sp], PE[ep * 24 + sp]);
   const lf = depth === 0 ? 6 : (path[depth - 1] / 3) | 0;
-  for (let d2 = h; depth + d2 <= limT; d2++) {
+  for (let d2 = h; depth + d2 <= limE; d2++) {
     limDepth = d2;
     if (phase2(d2, cp, ep, sp, lf)) {
-      bestLen = depth + d2;
-      bestMoves = Array.from(path.subarray(0, bestLen));
+      bestLen = depth + d2 + tailK;
+      bestMoves = Array.from(path.subarray(0, depth + d2));
+      for (let i = 0; i < tailK; i++) bestMoves.push(tailMv[i]);
       limT = bestLen - 1;
+      limE = limT - tailK;
       return;
     }
     if (stop) return;
@@ -394,7 +397,7 @@ function phase1(depth, tw, fl, sl, last, cp, dn) {
   const togo = lim1 - depth;
   if (togo === 1) {
     let mask = T0[tw] & F0[fl] & S0[sl] & ALLOW[last] & NOT_H;
-    const need = limT - depth - 1;
+    const need = limE - depth - 1;
     while (mask !== 0) {
       const m = 31 - Math.clz32(mask);
       mask ^= 1 << m;
@@ -446,24 +449,65 @@ function phase1(depth, tw, fl, sl, last, cp, dn) {
   }
 }
 
-// one view at one phase-1 depth; returns when exhausted or budget is spent
-function sweepView(v, d1) {
-  rootCube = v.cube;
-  if (d1 > limT) return;
+// one root (a view with a tail of k moves prepended on the solved end) at one phase-1 depth
+function sweepRoot(cube, tw, fl, sl, d1, k) {
+  rootCube = cube; tailK = k; limE = limT - k;
+  if (d1 > limE) return;
   lim1 = d1;
-  if (d1 === 0) { if (v.tw === 0 && v.fl === 0 && v.sl === 0) leaf(0, 6); return; }
-  if (Math.max(PTS[v.tw * 495 + v.sl], PFS[v.fl * 495 + v.sl], 0) > d1) return;
-  if (d1 <= EXR && exactDist(v.tw, v.fl, v.sl) > d1) return;
-  phase1(0, v.tw, v.fl, v.sl, 6, permRank(v.cube.cp, 8), -1);
+  nodes += 2;
+  if (d1 === 0) { if (tw === 0 && fl === 0 && sl === 0) leaf(0, 6); return; }
+  if (Math.max(PTS[tw * 495 + sl], PFS[fl * 495 + sl]) > d1) return;
+  if (d1 <= EXR && exactDist(tw, fl, sl) > d1) return;
+  phase1(0, tw, fl, sl, 6, permRank(cube.cp, 8), -1);
 }
 
+const KT = 4;
+let TL = null;
+function buildTails() {
+  TL = [];
+  let cur = [{ mv: [], st: ident(), last: 6 }];
+  for (let k = 0; k <= KT; k++) {
+    if (k > 0) {
+      const next = [];
+      for (const e of cur) for (const m of NEXT1[e.last]) {
+        if (k === 1 && IN2[m]) continue;
+        next.push({ mv: e.mv.concat([m]), st: mul(e.st, MV[m]), last: (m / 3) | 0 });
+      }
+      cur = next;
+    }
+    const n = cur.length, t = { n, mv: new Int8Array(n * k), cp: new Int8Array(n * 8), co: new Int8Array(n * 8), ep: new Int8Array(n * 12), eo: new Int8Array(n * 12) };
+    cur.forEach((e, i) => { t.mv.set(e.mv, i * k); t.cp.set(e.st.cp, i * 8); t.co.set(e.st.co, i * 8); t.ep.set(e.st.ep, i * 12); t.eo.set(e.st.eo, i * 12); });
+    TL.push(t);
+  }
+}
+// Y = C * X: the tail's cubie multiplied on the front of the view's cube
+const yCube = { cp: new Int8Array(8), co: new Int8Array(8), ep: new Int8Array(12), eo: new Int8Array(12) };
+function tailRoot(t, i, X) {
+  const y = { cp: new Int8Array(8), co: new Int8Array(8), ep: new Int8Array(12), eo: new Int8Array(12) };
+  for (let a = 0; a < 8; a++) { const j = t.cp[i * 8 + a]; y.cp[a] = j; }
+  // (C*X).cp[a] = C.cp[X.cp[a]]; orientation adds
+  for (let a = 0; a < 8; a++) { const j = X.cp[a]; y.cp[a] = t.cp[i * 8 + j]; y.co[a] = (t.co[i * 8 + j] + X.co[a]) % 3; }
+  for (let a = 0; a < 12; a++) { const j = X.ep[a]; y.ep[a] = t.ep[i * 12 + j]; y.eo[a] = (t.eo[i * 12 + j] + X.eo[a]) & 1; }
+  return y;
+}
+function rootsOf(v, k) {
+  if (v.roots[k]) return v.roots[k];
+  const t = TL[k], n = t.n, tw = new Uint16Array(n), fl = new Uint16Array(n), sl = new Uint16Array(n), rd = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const y = tailRoot(t, i, v.cube);
+    tw[i] = encTwist(y.co); fl[i] = encFlip(y.eo); sl[i] = encSlice(y.ep);
+    rd[i] = exactDist(tw[i], fl[i], sl[i]);
+  }
+  return (v.roots[k] = { tw, fl, sl, rd });
+}
 function makeViews(cube) {
   const out = [];
   for (const inv of [false, true]) {
     const base = inv ? inverseCube(cube) : cube;
     for (const view of VIEWS) {
       const rc = rotatedCube(base, view);
-      out.push({ cube: rc, inv, view, tw: encTwist(rc.co), fl: encFlip(rc.eo), sl: encSlice(rc.ep) });
+      const roots = [];
+      out.push({ cube: rc, inv, view, roots });
     }
   }
   return out;
@@ -475,30 +519,43 @@ const toOriginal = (v, moves) => {
   return r;
 };
 
-export function newState(cube) { return { views: makeViews(cube), d1: 0, vi: 0 }; }
+export function newState(cube, kmax) { return { views: makeViews(cube), kmax, D: 7, k: 0, vi: 0, ti: 0 }; }
 
-// Resumable: a sweep (phase-1 depth d1 of one view) interrupted by the node cap is repeated on the next call.
+// Resumable: a sweep interrupted by the node cap is repeated on the next call. Level D = phase-1 depth + tail length.
 export function solveCube(st, budget, startT) {
   let best = null;
   limT = startT; bestLen = 99; bestMoves = null; stop = false; nodes = 0; cap = budget;
-  for (; st.d1 <= 20 && !stop; st.d1++) {
-    for (; st.vi < st.views.length; st.vi++) {
-      const v = st.views[st.vi];
-      const before = bestMoves;
-      bestMoves = null;
-      sweepView(v, st.d1);
-      if (bestMoves) { best = toOriginal(v, bestMoves); }
-      else bestMoves = before;
-      if (stop) break;
+  while (st.D <= 20 && st.D <= limT) {
+    while (st.k <= st.kmax) {
+      const k = st.k, d1 = st.D - k;
+      if (d1 >= 0) {
+        while (st.vi < st.views.length) {
+          const v = st.views[st.vi], R = rootsOf(v, k), t = TL[k];
+          while (st.ti < t.n) {
+            const i = st.ti, rd = R.rd[i];
+            if (rd <= d1 || (rd === 255 && d1 > EXR)) {
+              const y = tailRoot(t, i, v.cube);
+              for (let a = 0; a < k; a++) tailMv[a] = t.mv[i * k + a];
+              const before = bestMoves;
+              bestMoves = null;
+              sweepRoot(y, R.tw[i], R.fl[i], R.sl[i], d1, k);
+              if (bestMoves) best = toOriginal(v, bestMoves); else bestMoves = before;
+              if (stop) return { moves: best, used: nodes, exhausted: true };
+            }
+            st.ti++;
+          }
+          st.ti = 0; st.vi++;
+        }
+        st.vi = 0;
+      }
+      st.k++;
     }
-    if (stop) break;
-    st.vi = 0;
-    if (st.d1 >= limT) { st.d1 = 99; break; }
+    st.k = 0; st.D++;
   }
-  return { moves: best, used: nodes, exhausted: stop };
+  return { moves: best, used: nodes, exhausted: false };
 }
 
-const POOL = 95e6;
+const POOL = 85e6;
 const ROUND1 = 0.5;
 const WEAK = false;
 if (process.argv[1] && process.argv[1].endsWith('main.ts')) {
@@ -514,14 +571,14 @@ if (process.argv[1] && process.argv[1].endsWith('main.ts')) {
   };
   // 1) quick answer for every cube
   for (let i = 0; i < ids.length; i++) {
-    let r = solveCube(newState(cubes[i]), 120000, 26);
-    if (!r.moves) r = solveCube(newState(cubes[i]), 3000000, 30);
+    let r = solveCube(newState(cubes[i], 0), 300000, 26);
+    if (!r.moves) r = solveCube(newState(cubes[i], 0), 3000000, 30);
     answers[i] = r.moves;
     write(i);
   }
   // 2) deep search: a first round for every cube, then the rest of the pool on the cubes that can still improve
   const done = ids.map(() => false);
-  const states = cubes.map((c) => newState(c));
+  const states = cubes.map((c) => newState(c, KT));
   const deep = (i, share) => {
     const r = solveCube(states[i], share, answers[i].length - 1);
     pool -= r.used;
@@ -537,4 +594,4 @@ if (process.argv[1] && process.argv[1].endsWith('main.ts')) {
   const rest = pool;
   for (const i of todo) deep(i, Math.floor(rest * (answers[i].length - 15) / weight));
 }
-export { initTables, fromFacelets, replay, isSolved, moveName };
+export { exactDist, initTables, fromFacelets, replay, isSolved, moveName };
