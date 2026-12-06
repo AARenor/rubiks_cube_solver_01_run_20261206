@@ -1,4 +1,9 @@
-// Near-optimal Rubik's Cube solver: exhaustive two-phase enumeration over 3 axes x (cube, inverse).
+// Near-optimal Rubik's Cube solver.
+// Two-phase search (phase 1 into <U,D,R2,L2,F2,B2>, phase 2 inside it) run exhaustively level by level over the
+// cube and its inverse in three axis orientations, with three additions that make it short:
+//  - an exact phase-1 distance table (flip-slice classes under 16 symmetries x twist, to depth 8) built at startup;
+//  - "tails": up to four arbitrary moves at the solved end, so the subgroup run can sit just before them;
+//  - a shared node budget (a pool split over the cubes, spent first on the cubes that can still improve).
 // Every cutoff is a node count (never the clock), so two executions write identical files.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -150,7 +155,7 @@ const decSlice = (v) => {
   return ep;
 };
 
-let DTS, NTS, DFS, NFS, DTF, NTF, PTF, C18, PCPM, NOT_H = 0, EXR = 8, STAB, STABA, CLX, DX, CLC, CLS, STW, CMV, T0, F0, S0, TW, FL, SL, PTS, PFS, C2, E2, S2, PC, PE;
+let DTS, NTS, DFS, NFS, C18, PCPM, NOT_H = 0, EXR = 8, STAB, STABA, CLX, DX, CLC, CLS, STW, CMV, T0, F0, S0, TW, FL, SL, PTS, PFS, C2, E2, S2, PC, PE;
 const MOVES2 = [0, 1, 2, 4, 7, 9, 10, 11, 13, 16];
 const IN2 = new Uint8Array(18);
 for (const m of MOVES2) IN2[m] = 1;
@@ -461,7 +466,8 @@ function sweepRoot(cube, tw, fl, sl, d1, k) {
   phase1(0, tw, fl, sl, 6, permRank(cube.cp, 8), -1);
 }
 
-const KT = 4;
+let KT = 4;
+const setKT = (k) => { KT = k; };
 let TL = null;
 function buildTails() {
   TL = [];
@@ -594,4 +600,4 @@ if (process.argv[1] && process.argv[1].endsWith('main.ts')) {
   const rest = pool;
   for (const i of todo) deep(i, Math.floor(rest * (answers[i].length - 15) / weight));
 }
-export { exactDist, initTables, fromFacelets, replay, isSolved, moveName };
+export { exactDist, initTables, fromFacelets, replay, isSolved, moveName, MV, ident, mul, faceletsOf, setKT };
