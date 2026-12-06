@@ -562,42 +562,47 @@ export function solveCube(st, budget, startT) {
 
 const POOL = 46e6;
 const ROUND1 = 0.5;
-const WEAK = false;
+
+// Deep search: a first round for every cube (its first solution comes from the same search), then the rest of the
+// pool on the cubes that can still improve. A cube still unanswered after round one gets a plain two-phase answer.
+function solveAll(cubes, total, round1, write) {
+  const n = cubes.length;
+  const answers = cubes.map(() => null);
+  const done = cubes.map(() => false);
+  const states = cubes.map((c) => newState(c, KT));
+  let pool = total;
+  const deep = (i, share) => {
+    const r = solveCube(states[i], share, answers[i] ? answers[i].length - 1 : 26);
+    pool -= r.used;
+    if (r.moves && isSolved(replay(cubes[i], r.moves)) && (!answers[i] || r.moves.length < answers[i].length)) { answers[i] = r.moves; write(i, answers[i]); }
+    if (!r.exhausted) done[i] = true;
+  };
+  const first = Math.floor(pool * round1 / n);
+  for (let i = 0; i < n; i++) deep(i, first);
+  for (let i = 0; i < n; i++) {
+    if (answers[i]) continue;
+    let r = solveCube(newState(cubes[i], 0), 400000, 30);
+    if (!r.moves) r = solveCube(newState(cubes[i], 0), 4000000, 40);
+    answers[i] = r.moves;
+    write(i, answers[i]);
+  }
+  const todo = cubes.map((_, i) => i).filter((i) => !done[i] && answers[i].length > 15).sort((x, y) => answers[y].length - answers[x].length || x - y);
+  let weight = 0;
+  for (const i of todo) weight += answers[i].length - 15;
+  const rest = pool;
+  for (const i of todo) deep(i, Math.floor(rest * (answers[i].length - 15) / weight));
+  return answers;
+}
+
 if (process.argv[1] && process.argv[1].endsWith('main.ts')) {
   const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
   const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
   initTables();
   const ids = readdirSync(I).sort();
   const cubes = ids.map((id) => fromFacelets(readFileSync(join(I, id, 'cube.txt'), 'utf8').trim()));
-  const answers = ids.map(() => null);
-  const write = (i) => {
+  solveAll(cubes, POOL, ROUND1, (i, moves) => {
     mkdirSync(join(O, ids[i]), { recursive: true });
-    writeFileSync(join(O, ids[i], 'solution.txt'), answers[i].map(moveName).join(' ') + '\n');
-  };
-  // Deep search: a first round for every cube (its first solution comes from the same search), then the rest of the
-  // pool on the cubes that can still improve. A cube still unanswered after round one gets a plain two-phase answer.
-  const done = ids.map(() => false);
-  const states = cubes.map((c) => newState(c, KT));
-  let pool = POOL;
-  const deep = (i, share) => {
-    const r = solveCube(states[i], share, answers[i] ? answers[i].length - 1 : 26);
-    pool -= r.used;
-    if (r.moves && isSolved(replay(cubes[i], r.moves)) && (!answers[i] || r.moves.length < answers[i].length)) { answers[i] = r.moves; write(i); }
-    if (!r.exhausted) done[i] = true;
-  };
-  const first = Math.floor(pool * ROUND1 / ids.length);
-  for (let i = 0; i < ids.length; i++) deep(i, first);
-  for (let i = 0; i < ids.length; i++) {
-    if (answers[i]) continue;
-    let r = solveCube(newState(cubes[i], 0), 400000, 30);
-    if (!r.moves) r = solveCube(newState(cubes[i], 0), 4000000, 40);
-    answers[i] = r.moves;
-    write(i);
-  }
-  const todo = ids.map((_, i) => i).filter((i) => !done[i] && answers[i].length > 15).sort((x, y) => answers[y].length - answers[x].length || x - y);
-  let weight = 0;
-  for (const i of todo) weight += answers[i].length - 15;
-  const rest = pool;
-  for (const i of todo) deep(i, Math.floor(rest * (answers[i].length - 15) / weight));
+    writeFileSync(join(O, ids[i], 'solution.txt'), moves.map(moveName).join(' ') + '\n');
+  });
 }
-export { exactDist, initTables, fromFacelets, replay, isSolved, moveName, MV, ident, mul, faceletsOf, setKT };
+export { exactDist, initTables, fromFacelets, replay, isSolved, moveName, MV, ident, mul, faceletsOf, setKT, solveAll };
