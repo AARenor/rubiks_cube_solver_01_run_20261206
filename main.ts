@@ -483,8 +483,7 @@ function buildTails() {
 // Y = C * X: the tail's cubie multiplied on the front of the view's cube
 const yCube = { cp: new Int8Array(8), co: new Int8Array(8), ep: new Int8Array(12), eo: new Int8Array(12) };
 function tailRoot(t, i, X) {
-  const y = { cp: new Int8Array(8), co: new Int8Array(8), ep: new Int8Array(12), eo: new Int8Array(12) };
-  for (let a = 0; a < 8; a++) { const j = t.cp[i * 8 + a]; y.cp[a] = j; }
+  const y = yCube;
   // (C*X).cp[a] = C.cp[X.cp[a]]; orientation adds
   for (let a = 0; a < 8; a++) { const j = X.cp[a]; y.cp[a] = t.cp[i * 8 + j]; y.co[a] = (t.co[i * 8 + j] + X.co[a]) % 3; }
   for (let a = 0; a < 12; a++) { const j = X.ep[a]; y.ep[a] = t.ep[i * 12 + j]; y.eo[a] = (t.eo[i * 12 + j] + X.eo[a]) & 1; }
@@ -555,7 +554,7 @@ export function solveCube(st, budget, startT) {
   return { moves: best, used: nodes, exhausted: false };
 }
 
-const POOL = 85e6;
+const POOL = 46e6;
 const ROUND1 = 0.5;
 const WEAK = false;
 if (process.argv[1] && process.argv[1].endsWith('main.ts')) {
@@ -569,25 +568,26 @@ if (process.argv[1] && process.argv[1].endsWith('main.ts')) {
     mkdirSync(join(O, ids[i]), { recursive: true });
     writeFileSync(join(O, ids[i], 'solution.txt'), answers[i].map(moveName).join(' ') + '\n');
   };
-  // 1) quick answer for every cube
+  // Deep search: a first round for every cube (its first solution comes from the same search), then the rest of the
+  // pool on the cubes that can still improve. A cube still unanswered after round one gets a plain two-phase answer.
+  const done = ids.map(() => false);
+  const states = cubes.map((c) => newState(c, KT));
+  let pool = POOL;
+  const deep = (i, share) => {
+    const r = solveCube(states[i], share, answers[i] ? answers[i].length - 1 : 26);
+    pool -= r.used;
+    if (r.moves && isSolved(replay(cubes[i], r.moves)) && (!answers[i] || r.moves.length < answers[i].length)) { answers[i] = r.moves; write(i); }
+    if (!r.exhausted) done[i] = true;
+  };
+  const first = Math.floor(pool * ROUND1 / ids.length);
+  for (let i = 0; i < ids.length; i++) deep(i, first);
   for (let i = 0; i < ids.length; i++) {
-    let r = solveCube(newState(cubes[i], 0), 300000, 26);
-    if (!r.moves) r = solveCube(newState(cubes[i], 0), 3000000, 30);
+    if (answers[i]) continue;
+    let r = solveCube(newState(cubes[i], 0), 400000, 30);
+    if (!r.moves) r = solveCube(newState(cubes[i], 0), 4000000, 40);
     answers[i] = r.moves;
     write(i);
   }
-  // 2) deep search: a first round for every cube, then the rest of the pool on the cubes that can still improve
-  const done = ids.map(() => false);
-  const states = cubes.map((c) => newState(c, KT));
-  const deep = (i, share) => {
-    const r = solveCube(states[i], share, answers[i].length - 1);
-    pool -= r.used;
-    if (r.moves && isSolved(replay(cubes[i], r.moves)) && r.moves.length < answers[i].length) { answers[i] = r.moves; write(i); }
-    if (!r.exhausted) done[i] = true;
-  };
-  let pool = POOL;
-  const first = Math.floor(pool * ROUND1 / ids.length);
-  for (let i = 0; i < ids.length; i++) deep(i, first);
   const todo = ids.map((_, i) => i).filter((i) => !done[i] && answers[i].length > 15).sort((x, y) => answers[y].length - answers[x].length || x - y);
   let weight = 0;
   for (const i of todo) weight += answers[i].length - 15;
