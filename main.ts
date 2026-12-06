@@ -475,25 +475,31 @@ const toOriginal = (v, moves) => {
   return r;
 };
 
-export function solveCube(cube, budget, startT) {
-  const views = makeViews(cube);
+export function newState(cube) { return { views: makeViews(cube), d1: 0, vi: 0 }; }
+
+// Resumable: a sweep (phase-1 depth d1 of one view) interrupted by the node cap is repeated on the next call.
+export function solveCube(st, budget, startT) {
   let best = null;
   limT = startT; bestLen = 99; bestMoves = null; stop = false; nodes = 0; cap = budget;
-  for (let d1 = 0; d1 <= 20 && !stop; d1++) {
-    for (const v of views) {
+  for (; st.d1 <= 20 && !stop; st.d1++) {
+    for (; st.vi < st.views.length; st.vi++) {
+      const v = st.views[st.vi];
       const before = bestMoves;
       bestMoves = null;
-      sweepView(v, d1);
+      sweepView(v, st.d1);
       if (bestMoves) { best = toOriginal(v, bestMoves); }
       else bestMoves = before;
       if (stop) break;
     }
-    if (d1 >= limT) break;
+    if (stop) break;
+    st.vi = 0;
+    if (st.d1 >= limT) { st.d1 = 99; break; }
   }
   return { moves: best, used: nodes, exhausted: stop };
 }
 
 const POOL = 95e6;
+const ROUND1 = 0.5;
 const WEAK = false;
 if (process.argv[1] && process.argv[1].endsWith('main.ts')) {
   const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
@@ -508,18 +514,27 @@ if (process.argv[1] && process.argv[1].endsWith('main.ts')) {
   };
   // 1) quick answer for every cube
   for (let i = 0; i < ids.length; i++) {
-    let r = solveCube(cubes[i], 120000, 26);
-    if (!r.moves) r = solveCube(cubes[i], 3000000, 30);
+    let r = solveCube(newState(cubes[i]), 120000, 26);
+    if (!r.moves) r = solveCube(newState(cubes[i]), 3000000, 30);
     answers[i] = r.moves;
     write(i);
   }
-  // 2) deep search with a shared node pool
-  let pool = POOL;
-  for (let i = 0; i < ids.length; i++) {
-    const share = Math.floor(pool / (ids.length - i));
-    const r = solveCube(cubes[i], share, Math.min(answers[i].length - 1, 18));
+  // 2) deep search: a first round for every cube, then the rest of the pool on the cubes that can still improve
+  const done = ids.map(() => false);
+  const states = cubes.map((c) => newState(c));
+  const deep = (i, share) => {
+    const r = solveCube(states[i], share, answers[i].length - 1);
     pool -= r.used;
     if (r.moves && isSolved(replay(cubes[i], r.moves)) && r.moves.length < answers[i].length) { answers[i] = r.moves; write(i); }
-  }
+    if (!r.exhausted) done[i] = true;
+  };
+  let pool = POOL;
+  const first = Math.floor(pool * ROUND1 / ids.length);
+  for (let i = 0; i < ids.length; i++) deep(i, first);
+  const todo = ids.map((_, i) => i).filter((i) => !done[i] && answers[i].length > 15).sort((x, y) => answers[y].length - answers[x].length || x - y);
+  let weight = 0;
+  for (const i of todo) weight += answers[i].length - 15;
+  const rest = pool;
+  for (const i of todo) deep(i, Math.floor(rest * (answers[i].length - 15) / weight));
 }
 export { initTables, fromFacelets, replay, isSolved, moveName };
