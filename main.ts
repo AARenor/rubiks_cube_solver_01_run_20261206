@@ -150,7 +150,7 @@ const decSlice = (v) => {
   return ep;
 };
 
-let DTS, NTS, DFS, NFS, DTF, NTF, PTF, C18, PCPM, NOT_H = 0, EXR = 8, STAB, DX, CLC, CLS, STW, CMV, T0, F0, S0, TW, FL, SL, PTS, PFS, C2, E2, S2, PC, PE;
+let DTS, NTS, DFS, NFS, DTF, NTF, PTF, C18, PCPM, NOT_H = 0, EXR = 8, STAB, STABA, CLX, DX, CLC, CLS, STW, CMV, T0, F0, S0, TW, FL, SL, PTS, PFS, C2, E2, S2, PC, PE;
 const MOVES2 = [0, 1, 2, 4, 7, 9, 10, 11, 13, 16];
 const IN2 = new Uint8Array(18);
 for (const m of MOVES2) IN2[m] = 1;
@@ -230,7 +230,7 @@ function symCoord(T, n, SM) {
   return out;
 }
 const canonT = (c, t) => {
-  const mk = STAB[c];
+  const mk = STABA[c];
   if (mk === 1) return t;
   let b = t;
   for (let s = 1; s < 16; s++) if ((mk >> s) & 1) { const u = STW[s * 2187 + t]; if (u < b) b = u; }
@@ -256,7 +256,7 @@ function buildExact(R) {
     return map;
   };
   const GY = gen(1), GZ = gen(4), GM = gen(8);
-  CLC = new Int32Array(NF).fill(-1); CLS = new Uint8Array(NF);
+  CLC = new Int32Array(NF).fill(-1); CLS = new Uint8Array(NF); CLX = new Int32Array(NF);
   const repFl = [], repSl = [];
   STAB = [];
   for (let v = 0; v < NF; v++) {
@@ -273,9 +273,10 @@ function buildExact(R) {
       x = GY[x];
     }
     if (CLC[best] < 0) { CLC[best] = repFl.length; repFl.push((best / 495) | 0); repSl.push(best % 495); STAB.push(stab); }
-    CLC[v] = CLC[best]; CLS[v] = bs;
+    CLC[v] = CLC[best]; CLS[v] = bs; CLX[v] = CLC[v] * 16 + bs;
   }
   const nc = repFl.length;
+  STABA = Uint16Array.from(STAB);
   CMV = new Int32Array(nc * 18);
   for (let c = 0; c < nc; c++) for (let m = 0; m < 18; m++) {
     const v1 = FL[repFl[c] * 18 + m] * 495 + SL[repSl[c] * 18 + m];
@@ -299,27 +300,44 @@ function buildExact(R) {
 }
 const exactDist = (tw, fl, sl) => {
   const v = fl * 495 + sl;
-  const c = CLC[v];
-  return DX[c * 2187 + canonT(c, STW[CLS[v] * 2187 + tw])];
+  const x = CLX[v], c = x >> 4;
+  let t = STW[(x & 15) * 2187 + tw];
+  if (STABA[c] !== 1) t = canonT(c, t);
+  return DX[c * 2187 + t];
 };
 function initTables() {
   TW = table(2187, 18, null, (i, M) => { const c = decTwist(i); return encTwist(c.map((_, k) => (c[M.cp[k]] + M.co[k]) % 3)); });
   FL = table(2048, 18, null, (i, M) => { const e = decFlip(i); return encFlip(e.map((_, k) => e[M.ep[k]] ^ M.eo[k])); });
   SL = table(495, 18, null, (i, M) => { const e = decSlice(i); return encSlice(e.map((_, k) => e[M.ep[k]])); });
-  C2 = table(40320, 10, MOVES2, (i, M) => { const p = permUnrank(i, 8); return permRank(p.map((_, k) => p[M.cp[k]]), 8); });
-  E2 = table(40320, 10, MOVES2, (i, M) => { const p = permUnrank(i, 8).concat([8, 9, 10, 11]); return permRank(p.map((_, k) => p[M.ep[k]]).slice(0, 8), 8); });
+  // permutation move tables for the corners (all 18 moves) and the eight U/D edges (phase-2 moves)
+  const P8 = new Int8Array(40320 * 8), q8 = new Int8Array(8);
+  for (let i = 0; i < 40320; i++) P8.set(permUnrank(i, 8), i * 8);
+  const rank8 = () => {
+    let r = 0;
+    for (let i = 0; i < 8; i++) { let k = 0; for (let j = i + 1; j < 8; j++) if (q8[j] < q8[i]) k++; r = r * (8 - i) + k; }
+    return r;
+  };
+  C18 = new Uint16Array(40320 * 18); C2 = new Uint16Array(40320 * 10); E2 = new Uint16Array(40320 * 10);
+  for (let i = 0; i < 40320; i++) {
+    for (let m = 0; m < 18; m++) {
+      for (let k = 0; k < 8; k++) q8[k] = P8[i * 8 + MV[m].cp[k]];
+      C18[i * 18 + m] = rank8();
+    }
+    for (let j = 0; j < 10; j++) {
+      C2[i * 10 + j] = C18[i * 18 + MOVES2[j]];
+      for (let k = 0; k < 8; k++) q8[k] = P8[i * 8 + MV[MOVES2[j]].ep[k]];
+      E2[i * 10 + j] = rank8();
+    }
+  }
   S2 = table(24, 10, MOVES2, (i, M) => { const p = [0, 1, 2, 3, 4, 5, 6, 7].concat(permUnrank(i, 4).map((x) => x + 8)); return permRank(p.map((_, k) => p[M.ep[k]]).slice(8).map((x) => x - 8), 4); });
   const zmask = (tab, n) => { const r = new Int32Array(n); for (let i = 0; i < n; i++) for (let m = 0; m < 18; m++) if (tab[i * 18 + m] === 0) r[i] |= 1 << m; return r; };
   T0 = zmask(TW, 2187); F0 = zmask(FL, 2048); S0 = zmask(SL, 495);
   PTS = bfs(2187, 495, TW, SL, 18, 0, 0);
   PFS = bfs(2048, 495, FL, SL, 18, 0, 0);
-  PTF = bfs(2187, 2048, TW, FL, 18, 0, 0);
   [DTS, NTS] = masks(PTS, 2187, 495, TW, SL);
   [DFS, NFS] = masks(PFS, 2048, 495, FL, SL);
-  [DTF, NTF] = masks(PTF, 2187, 2048, TW, FL);
   PC = bfs(40320, 24, C2, S2, 10, 0, 0);
   PE = bfs(40320, 24, E2, S2, 10, 0, 0);
-  C18 = table(40320, 18, null, (i, M) => { const p = permUnrank(i, 8); return permRank(p.map((_, k) => p[M.cp[k]]), 8); });
   PCPM = new Uint8Array(40320);
   for (let i = 0; i < 40320; i++) { let b = 255; for (let q = 0; q < 24; q++) b = Math.min(b, PC[i * 24 + q]); PCPM[i] = b; }
   for (let m = 0; m < 18; m++) if (!IN2[m]) NOT_H |= 1 << m;
@@ -385,15 +403,37 @@ function phase1(depth, tw, fl, sl, last, cp, dn) {
     }
     return;
   }
+  if (togo === 2) {
+    const need2 = limT - depth - 2;
+    let mk = ALLOW[last];
+    while (mk !== 0) {
+      const m1 = 31 - Math.clz32(mk);
+      mk ^= 1 << m1;
+      const t2 = TW[tw * 18 + m1], f2 = FL[fl * 18 + m1], s2 = SL[sl * 18 + m1];
+      let m2s = T0[t2] & F0[f2] & S0[s2] & ALLOW[(m1 / 3) | 0] & NOT_H;
+      if (m2s === 0) continue;
+      nodes++;
+      const cp1 = C18[cp * 18 + m1];
+      path[depth] = m1;
+      while (m2s !== 0) {
+        const m2 = 31 - Math.clz32(m2s);
+        m2s ^= 1 << m2;
+        if (PCPM[C18[cp1 * 18 + m2]] > need2) continue;
+        path[depth + 1] = m2; leaf(depth + 2, (m2 / 3) | 0); if (stop) return;
+      }
+    }
+    return;
+  }
   let look = togo === EXR + 1;
   if (togo <= EXR) { if (dn < 0) dn = exactDist(tw, fl, sl); look = togo - dn < 2; }
-  const i1 = tw * 495 + sl, i2 = fl * 495 + sl, i3 = tw * 2048 + fl;
-  let mask = ALLOW[last], d = PTS[i1];
-  if (d === togo) mask &= DTS[i1]; else if (d === togo - 1) mask &= NTS[i1];
-  d = PFS[i2];
-  if (d === togo) mask &= DFS[i2]; else if (d === togo - 1) mask &= NFS[i2];
-  d = PTF[i3];
-  if (d === togo) mask &= DTF[i3]; else if (d === togo - 1) mask &= NTF[i3];
+  let mask = ALLOW[last];
+  if (togo > EXR || look) {
+    const i1 = tw * 495 + sl, i2 = fl * 495 + sl, i3 = tw * 2048 + fl;
+    let d = PTS[i1];
+    if (d === togo) mask &= DTS[i1]; else if (d === togo - 1) mask &= NTS[i1];
+    d = PFS[i2];
+    if (d === togo) mask &= DFS[i2]; else if (d === togo - 1) mask &= NFS[i2];
+  }
   while (mask !== 0) {
     const m = 31 - Math.clz32(mask);
     mask ^= 1 << m;
@@ -412,7 +452,7 @@ function sweepView(v, d1) {
   if (d1 > limT) return;
   lim1 = d1;
   if (d1 === 0) { if (v.tw === 0 && v.fl === 0 && v.sl === 0) leaf(0, 6); return; }
-  if (Math.max(PTS[v.tw * 495 + v.sl], PFS[v.fl * 495 + v.sl], PTF[v.tw * 2048 + v.fl]) > d1) return;
+  if (Math.max(PTS[v.tw * 495 + v.sl], PFS[v.fl * 495 + v.sl], 0) > d1) return;
   if (d1 <= EXR && exactDist(v.tw, v.fl, v.sl) > d1) return;
   phase1(0, v.tw, v.fl, v.sl, 6, permRank(v.cube.cp, 8), -1);
 }
@@ -453,7 +493,8 @@ export function solveCube(cube, budget, startT) {
   return { moves: best, used: nodes, exhausted: stop };
 }
 
-const POOL = 70e6;
+const POOL = 95e6;
+const WEAK = false;
 if (process.argv[1] && process.argv[1].endsWith('main.ts')) {
   const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
   const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
@@ -467,7 +508,7 @@ if (process.argv[1] && process.argv[1].endsWith('main.ts')) {
   };
   // 1) quick answer for every cube
   for (let i = 0; i < ids.length; i++) {
-    let r = solveCube(cubes[i], 300000, 26);
+    let r = solveCube(cubes[i], 120000, 26);
     if (!r.moves) r = solveCube(cubes[i], 3000000, 30);
     answers[i] = r.moves;
     write(i);
@@ -476,7 +517,7 @@ if (process.argv[1] && process.argv[1].endsWith('main.ts')) {
   let pool = POOL;
   for (let i = 0; i < ids.length; i++) {
     const share = Math.floor(pool / (ids.length - i));
-    const r = solveCube(cubes[i], share, answers[i].length - 1);
+    const r = solveCube(cubes[i], share, Math.min(answers[i].length - 1, 18));
     pool -= r.used;
     if (r.moves && isSolved(replay(cubes[i], r.moves)) && r.moves.length < answers[i].length) { answers[i] = r.moves; write(i); }
   }
