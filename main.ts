@@ -560,7 +560,7 @@ export function solveCube(st, budget, startT) {
   return { moves: best, used: nodes, exhausted: false };
 }
 
-const POOL = 46e6;
+const POOL = 42e6;
 const ROUND1 = 0.5;
 
 // Deep search: a first round for every cube (its first solution comes from the same search), then the rest of the
